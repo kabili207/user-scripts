@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FicNav
 // @description  Track and organize fanfiction reading status
-// @version      1.0.0
+// @version      1.0.1
 // @license      MIT
 // @namespace    ficnav
 // @match        https://archiveofourown.org/*
@@ -39,7 +39,7 @@
     disliked: { label: 'Dislike', color: '#ef5350' },
   };
 
-  /** Map old FanFictionNavigator categories → new FicNav categories. */
+  /** Map old FanFictionNavigator categories -> new FicNav categories. */
   const LEGACY_MAP = {
     0: 'read',     // FIC_LIKED
     1: 'dropped',  // FIC_DISLIKED
@@ -328,7 +328,7 @@
     const authorData = info.authorId ? Store.getAuthor(info.authorId) : null;
     const currentAuthorStatus = authorData?.status || null;
 
-    // — Fic status buttons —
+    // -- Fic status buttons --
     const ficGroup = document.createElement('span');
     ficGroup.className = 'ficnav-group';
 
@@ -359,12 +359,15 @@
     }
     bar.appendChild(ficGroup);
 
-    // — Author status buttons —
+    // -- Author status buttons --
     if (info.authorId) {
+      const authorRow = document.createElement('div');
+      authorRow.className = 'ficnav-author-row';
+
       const sep = document.createElement('span');
       sep.className = 'ficnav-sep';
       sep.textContent = 'Author:';
-      bar.appendChild(sep);
+      authorRow.appendChild(sep);
 
       const authorGroup = document.createElement('span');
       authorGroup.className = 'ficnav-group';
@@ -390,7 +393,8 @@
 
         authorGroup.appendChild(btn);
       }
-      bar.appendChild(authorGroup);
+      authorRow.appendChild(authorGroup);
+      bar.appendChild(authorRow);
     }
 
     return bar;
@@ -491,7 +495,7 @@
     header.className = 'ficnav-modal-header';
     header.innerHTML = `<strong>${title}</strong>`;
     const closeBtn = document.createElement('button');
-    closeBtn.textContent = '✕';
+    closeBtn.textContent = '?';
     closeBtn.className = 'ficnav-modal-close';
     closeBtn.onclick = () => overlay.remove();
     header.appendChild(closeBtn);
@@ -599,7 +603,7 @@
             formatInfo.style.color = 'var(--ficnav-read)';
           } else if (obj.version === '0.2' || obj.options ||
                      obj['archiveofourown.org'] || obj['www.fanfiction.net']) {
-            formatInfo.textContent = 'Detected: Legacy FanFictionNavigator format — will convert on import';
+            formatInfo.textContent = 'Detected: Legacy FanFictionNavigator format -- will convert on import';
             formatInfo.style.color = 'var(--ficnav-planned)';
           } else {
             formatInfo.textContent = 'Unknown format';
@@ -714,7 +718,7 @@
   const LEGACY_STATUS_NAMES = { 0: 'Like', 1: 'Dislike', 2: 'Mark', 3: 'InLibrary' };
   const LEGACY_AUTHOR_NAMES = { 0: 'Like', 1: 'Dislike' };
 
-  /** Hostname → FicNav site prefix mapping. */
+  /** Hostname -> FicNav site prefix mapping. */
   const LEGACY_HOST_PREFIX = {
     'archiveofourown.org': 'ao3',
     'www.fanfiction.net': 'ffn',
@@ -788,7 +792,7 @@
             Expected localStorage key "FFLikerAA" was not found on this domain.
             Migration must be run on a site where FanFictionNavigator stored data
             (e.g. archiveofourown.org). If you exported your data as a file, use
-            Import instead — the old export format is directly compatible.
+            Import instead -- the old export format is directly compatible.
           </p>
         `;
         return;
@@ -845,7 +849,7 @@
       const mappingState = { ...LEGACY_MAP }; // Mutable copy
 
       const catOptions = [
-        { value: '', label: '(skip — don\'t import)' },
+        { value: '', label: '(skip -- don\'t import)' },
         ...Object.entries(CATEGORIES).map(([k, v]) => ({ value: k, label: v.label })),
       ];
 
@@ -855,7 +859,7 @@
 
         const label = document.createElement('span');
         label.style.cssText = 'min-width: 80px; font-size: 13px;';
-        label.textContent = `${legacyName} →`;
+        label.textContent = `${legacyName} ->`;
         row.appendChild(label);
 
         const select = document.createElement('select');
@@ -1088,13 +1092,13 @@
     const css = `
 ${vars}
 
-/* — Controls bar — */
+/* -- Controls bar -- */
 .ficnav-controls {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 0 2px;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0.5em 0 0.25em;
+  margin: 0.25em 0 0;
   font-size: 13px;
   line-height: 1;
 }
@@ -1104,13 +1108,19 @@ ${vars}
   gap: 3px;
 }
 
-.ficnav-sep {
-  opacity: 0.5;
-  margin: 0 4px;
-  font-size: 12px;
+.ficnav-author-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
 }
 
-/* — Buttons — */
+.ficnav-sep {
+  opacity: 0.4;
+  font-size: 11px;
+  margin-right: 2px;
+}
+
+/* -- Buttons -- */
 .ficnav-btn {
   all: unset;
   display: inline-flex;
@@ -1127,6 +1137,12 @@ ${vars}
   box-sizing: border-box;
 }
 
+.ficnav-btn-author {
+  font-size: 10.5px;
+  padding: 2px 6px;
+  opacity: 0.5;
+}
+
 .ficnav-btn:hover {
   opacity: 1;
   border-color: var(--btn-color);
@@ -1140,7 +1156,7 @@ ${vars}
   font-weight: 600;
 }
 
-/* — Fic visual state (left border + subtle tint) — */
+/* -- Fic visual state (left border + subtle tint) -- */
 ${Object.keys(CATEGORIES).map(key => `
 .ficnav-status-${key} {
   border-left: 3px solid var(--ficnav-${key}) !important;
@@ -1156,7 +1172,7 @@ ${Object.keys(CATEGORIES).map(key => `
   opacity: 0.5;
 }
 
-/* — Hiding — */
+/* -- Hiding -- */
 ${Object.keys(CATEGORIES).map(key => `
 html.ficnav-hide-${key} .ficnav-status-${key}:not(.ficnav-work-controls) {
   display: none !important;
@@ -1167,13 +1183,13 @@ html.ficnav-hide-disliked-authors .ficnav-author-disliked:not(.ficnav-work-contr
   display: none !important;
 }
 
-/* — Work page controls — */
+/* -- Work page controls -- */
 .ficnav-work-controls {
-  padding: 8px 0;
-  margin: 8px 0;
+  padding: 0.5em 0.75em;
+  margin: 0.25em 0;
 }
 
-/* — Modal — */
+/* -- Modal -- */
 .ficnav-modal-overlay {
   position: fixed;
   inset: 0;
@@ -1260,7 +1276,7 @@ html.ficnav-hide-disliked-authors .ficnav-author-disliked:not(.ficnav-work-contr
   margin-right: 6px;
 }
 
-/* — Light mode overrides for the modal — */
+/* -- Light mode overrides for the modal -- */
 @media (prefers-color-scheme: light) {
   .ficnav-modal { background: #fafafa; color: #222; }
   .ficnav-modal-header { border-color: #ddd; }
@@ -1269,7 +1285,7 @@ html.ficnav-hide-disliked-authors .ficnav-author-disliked:not(.ficnav-work-contr
   .ficnav-btn-action:hover { background: #eee !important; }
 }
 
-/* — Floating action button — */
+/* -- Floating action button -- */
 .ficnav-fab-container {
   position: fixed;
   bottom: 20px;
@@ -1367,7 +1383,7 @@ html.ficnav-hide-disliked-authors .ficnav-author-disliked:not(.ficnav-work-contr
     createFloatingMenu();
     observeNewContent();
 
-    console.log(`[FicNav] Loaded on ${Site.name} — ${Object.keys(Store.load().fics).length} fics tracked`);
+    console.log(`[FicNav] Loaded on ${Site.name} -- ${Object.keys(Store.load().fics).length} fics tracked`);
   }
 
   // Go
