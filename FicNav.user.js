@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FicNav
 // @description  Track and organize fanfiction reading status
-// @version      1.0.1
+// @version      1.0.2
 // @license      MIT
 // @namespace    ficnav
 // @match        https://archiveofourown.org/*
@@ -495,7 +495,7 @@
     header.className = 'ficnav-modal-header';
     header.innerHTML = `<strong>${title}</strong>`;
     const closeBtn = document.createElement('button');
-    closeBtn.textContent = '?';
+    closeBtn.textContent = 'X';
     closeBtn.className = 'ficnav-modal-close';
     closeBtn.onclick = () => overlay.remove();
     header.appendChild(closeBtn);
@@ -1101,6 +1101,7 @@ ${vars}
   margin: 0.25em 0 0;
   font-size: 13px;
   line-height: 1;
+  clear: both;
 }
 
 .ficnav-group {
