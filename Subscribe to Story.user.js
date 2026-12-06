@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Subscribe to Story
 // @namespace    http://muffin.dev/
-// @version      2.3.1
+// @version      2.4.0
 // @description  Subscribe to stories in FreshRSS and track reading progress
 // @author       Amy Nagle
 // @match        https://*.scribblehub.com/*
@@ -38,6 +38,7 @@
     const EXPORT_VERSION = 1;
     const SYNC_KEY = 'sync:pushed';
     const SYNC_STATUS_KEY = 'sync:status';
+    const META_KEY = 'sync:meta';
     const PUSH_DELAY = 15000;
 
     const DEFAULT_SETTINGS = {
@@ -91,6 +92,16 @@
                 return false;
             },
             chapterUrl: (storyId, chapterId) => `https://www.scribblehub.com/read/${storyId}/chapter/${chapterId}/`,
+            // JSON-LD only has an excerpt of the description, so read the page.
+            metadata() {
+                const title = document.querySelector('.fic_title')?.textContent.trim();
+                if (!title) return null;
+                return {
+                    title,
+                    description: plainText(document.querySelector('.wi_fic_desc')),
+                    cover: usableCover(document.querySelector('.fic_image img')?.src),
+                };
+            },
             chapter() {
                 const id = chapterIdIn(location.pathname);
                 const content = document.getElementById('chp_raw');
@@ -141,6 +152,17 @@
                 return false;
             },
             chapterUrl: (storyId, chapterId) => `https://www.royalroad.com/fiction/chapter/${chapterId}`,
+            // JSON-LD is the same in both UIs. Its description is HTML, so that
+            // comes from whichever UI's description block is present.
+            metadata() {
+                const book = readJsonLd('Book');
+                if (!book?.name) return null;
+                return {
+                    title: book.name,
+                    description: plainText(document.querySelector('.description .hidden-content, [data-rr-show-more-content]')),
+                    cover: usableCover(Array.isArray(book.image) ? book.image[0] : book.image),
+                };
+            },
             chapter() {
                 const id = location.pathname.match(/^\/fiction\/\d+\/[^/]+\/chapter\/(\d+)/)?.[1];
                 const content = document.querySelector('.chapter-inner.chapter-content');
@@ -174,6 +196,11 @@
                 return true;
             },
             chapterUrl: (storyId, chapterId) => `https://archiveofourown.org/works/${storyId}/chapters/${chapterId}`,
+            metadata() {
+                const title = document.querySelector('#workskin > .preface h2.title')?.textContent.trim();
+                if (!title) return null;
+                return { title, description: plainText(document.querySelector('#workskin > .preface .summary .userstuff')) };
+            },
             // Every chapter page carries the full chapter list in its jump menu.
             // Single-chapter works have no chapter ID on the page at all, so it
             // comes from the navigate page (the same source muffin-rss uses).
@@ -661,6 +688,82 @@
         return feedUrl;
     }
 
+    function readJsonLd(type) {
+        for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+            try {
+                const data = JSON.parse(script.textContent);
+                const found = (Array.isArray(data) ? data : [data]).find(item => item?.['@type'] === type);
+                if (found) return found;
+            } catch {
+                // Not every site's JSON-LD parses; skip the bad block.
+            }
+        }
+        return null;
+    }
+
+    // Sites substitute a placeholder when a story has no cover.
+    function usableCover(url) {
+        return url && /^https?:/.test(url) && !/no-?cover|noimage/i.test(url) ? url : null;
+    }
+
+    // Plain text with paragraph breaks. Walks the DOM instead of using
+    // innerText, which drops line breaks for collapsed (hidden) blocks.
+    function plainText(node) {
+        if (!node) return null;
+        const BLOCK = /^(P|DIV|LI|BLOCKQUOTE|H[1-6]|HR|UL|OL|TABLE|TR)$/;
+        const parts = [];
+        const walk = n => {
+            for (const child of n.childNodes) {
+                if (child.nodeType === Node.TEXT_NODE) {
+                    parts.push(child.textContent.replace(/\s+/g, ' '));
+                } else if (child.nodeName === 'BR') {
+                    parts.push('\n');
+                } else if (child.nodeType === Node.ELEMENT_NODE && !/^(SCRIPT|STYLE)$/.test(child.nodeName)) {
+                    const block = BLOCK.test(child.nodeName);
+                    if (block) parts.push('\n\n');
+                    walk(child);
+                    if (block) parts.push('\n\n');
+                }
+            }
+        };
+        walk(node);
+        const text = parts.join('').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        return text || null;
+    }
+
+    // Title, description and cover go to muffin-rss, which can't read some of
+    // these sites itself. Sent only when they differ from the last accepted push.
+    async function pushMetadata(ident, meta) {
+        const { muffinUrl, muffinToken } = getSettings();
+        if (!muffinToken) return;
+
+        const story = Object.fromEntries(Object.entries({ source: ident.source, story_id: ident.storyId, ...meta })
+            .filter(([, value]) => value != null));
+        const id = `${ident.source}::${ident.storyId}`;
+        const json = JSON.stringify(story);
+        if (load(META_KEY, {})[id] === json) return;
+
+        const r = await request({
+            method: 'POST',
+            url: muffinUrl.replace(/\/?$/, '/') + 'api/push/metadata',
+            headers: { Authorization: 'Bearer ' + muffinToken, 'Content-Type': 'application/json' },
+            data: JSON.stringify({ stories: [story] }),
+        });
+        if (r.status !== 200) {
+            throw new Error(`muffin-rss metadata push failed (${r.status})`);
+        }
+        const result = JSON.parse(r.responseText).results?.[0];
+        if (result?.status === 'error') {
+            throw new Error(`muffin-rss rejected metadata: ${result.error}`);
+        }
+        // 'unknown' means muffin-rss hasn't fetched the story yet; try again next visit.
+        if (result?.status === 'updated' || result?.status === 'unchanged') {
+            const sent = load(META_KEY, {});
+            sent[id] = json;
+            store(META_KEY, sent);
+        }
+    }
+
     function readScriptJson(pattern) {
         for (const script of document.scripts) {
             const match = script.textContent.match(pattern);
@@ -1072,6 +1175,9 @@
         }
 
         setupFeed(ident, bar);
+
+        const meta = adapter.metadata?.();
+        if (meta) pushMetadata(ident, meta).catch(logError);
 
         // Leaving for another tab or app is the last reliable moment on a phone.
         pushProgress().catch(logError);
