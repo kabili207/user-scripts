@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Subscribe to Story
 // @namespace    http://muffin.dev/
-// @version      2.4.0
+// @version      2.5.0
 // @description  Subscribe to stories in FreshRSS and track reading progress
 // @author       Amy Nagle
 // @match        https://*.scribblehub.com/*
@@ -39,6 +39,8 @@
     const SYNC_KEY = 'sync:pushed';
     const SYNC_STATUS_KEY = 'sync:status';
     const META_KEY = 'sync:meta';
+    const CHAPTERS_KEY = 'sync:chapters';
+    const CRAWL_DELAY = 1000;
     const PUSH_DELAY = 15000;
 
     const DEFAULT_SETTINGS = {
@@ -102,6 +104,35 @@
                     cover: usableCover(document.querySelector('.fic_image img')?.src),
                 };
             },
+            // SH's list feeds only carry recent chapters, so crawl the series
+            // page's TOC (?toc=N, newest first). Once a crawl has finished,
+            // later visits stop at the first page with nothing new.
+            async backfill(ctx) {
+                if (!document.querySelector('.wi_fic_table.main')) return;
+                const base = location.origin + location.pathname;
+                const current = Number(new URLSearchParams(location.search).get('toc')) || 1;
+                const pages = Number(scriptText().match(/#pagination-mesh-toc'\)\.pagination\(\{\s*items:\s*(\d+)/)?.[1]) || 1;
+                for (let page = 1; page <= pages; page++) {
+                    let doc = document;
+                    if (page !== current) {
+                        await sleep(CRAWL_DELAY);
+                        doc = await fetchDocument(`${base}?toc=${page}`);
+                    }
+                    const rows = [...doc.querySelectorAll('li.toc_w')].map(li => {
+                        const a = li.querySelector('a.toc_a');
+                        return {
+                            id: chapterIdIn(a?.getAttribute('href')),
+                            title: a?.textContent.trim(),
+                            date: shDate(li.querySelector('.fic_date_pub')?.getAttribute('title')),
+                        };
+                    });
+                    if (rows.length === 0) break;
+                    const added = await ctx.push(rows);
+                    if (added === null) return;
+                    if (added === 0 && ctx.complete) break;
+                }
+                ctx.markComplete();
+            },
             chapter() {
                 const id = chapterIdIn(location.pathname);
                 const content = document.getElementById('chp_raw');
@@ -163,6 +194,13 @@
                     cover: usableCover(Array.isArray(book.image) ? book.image[0] : book.image),
                 };
             },
+            // The story page carries every chapter with exact dates.
+            async backfill(ctx) {
+                const chapters = readScriptJson(/window\.chapters\s*=\s*(\[.*?\]);\s*$/m);
+                if (!chapters || !document.getElementById('chapters')) return;
+                const added = await ctx.push(chapters.map(c => ({ id: String(c.id), title: c.title, date: c.date })));
+                if (added !== null) ctx.markComplete();
+            },
             chapter() {
                 const id = location.pathname.match(/^\/fiction\/\d+\/[^/]+\/chapter\/(\d+)/)?.[1];
                 const content = document.querySelector('.chapter-inner.chapter-content');
@@ -200,6 +238,19 @@
                 const title = document.querySelector('#workskin > .preface h2.title')?.textContent.trim();
                 if (!title) return null;
                 return { title, description: plainText(document.querySelector('#workskin > .preface .summary .userstuff')) };
+            },
+            // Dates are only on the navigate page, so fetch it when the jump
+            // menu (or the cached single-chapter ID) lists something not yet sent.
+            async backfill(ctx) {
+                if (location.pathname.endsWith('/navigate')) {
+                    await ctx.push(ao3NavigateChapters(document));
+                    return;
+                }
+                const listed = [...document.querySelectorAll('select#selected_id option')].map(o => o.value);
+                const ids = listed.length > 0 ? listed : Object.keys(ctx.story.order);
+                if (ids.length === 0 || ids.every(id => ctx.sent.has(id))) return;
+                const doc = await fetchDocument(`/works/${ctx.ident.storyId}/navigate`);
+                await ctx.push(ao3NavigateChapters(doc));
             },
             // Every chapter page carries the full chapter list in its jump menu.
             // Single-chapter works have no chapter ID on the page at all, so it
@@ -778,19 +829,111 @@
         return null;
     }
 
+    function ao3NavigateChapters(doc) {
+        return [...doc.querySelectorAll('ol.chapter li')].map(li => {
+            const a = li.querySelector('a');
+            return {
+                id: chapterIdIn(a?.getAttribute('href')),
+                title: a?.textContent.trim(),
+                date: li.querySelector('.datetime')?.textContent.match(/\d{4}-\d{2}-\d{2}/)?.[0],
+            };
+        }).filter(c => c.id);
+    }
+
     async function ao3NavigateOrder(storyId) {
         try {
-            const r = await fetch(`/works/${storyId}/navigate`);
-            if (!r.ok) return {};
-            const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
-            const ids = [...doc.querySelectorAll('ol.chapter li a')]
-                .map(a => chapterIdIn(a.getAttribute('href')))
-                .filter(Boolean);
+            const ids = ao3NavigateChapters(await fetchDocument(`/works/${storyId}/navigate`)).map(c => c.id);
             return Object.fromEntries(ids.map((id, i) => [id, i]));
         } catch (e) {
             console.error('[Subscribe to Story]', e);
             return {};
         }
+    }
+
+    // Cached per page view: AO3 single-chapter works need the navigate page
+    // both to find their chapter ID and for the backfill.
+    const documents = new Map();
+    function fetchDocument(url) {
+        if (!documents.has(url)) {
+            documents.set(url, fetch(url).then(async r => {
+                if (!r.ok) throw new Error(`Fetching ${url} failed (${r.status})`);
+                return new DOMParser().parseFromString(await r.text(), 'text/html');
+            }));
+        }
+        return documents.get(url);
+    }
+
+    function scriptText() {
+        return [...document.scripts].map(s => s.textContent).join('\n');
+    }
+
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    // SH shows absolute dates in the TOC tooltip ("Dec 4, 2026 11:31 PM", read
+    // as local time) and relative ones for the last day or so ("12 hours ago").
+    function shDate(text) {
+        if (!text) return undefined;
+        const rel = text.match(/^(an?|\d+)\s+(second|sec|minute|min|hour|day|week|month|year)s?\s+ago/i);
+        if (rel) {
+            const n = /^an?$/i.test(rel[1]) ? 1 : Number(rel[1]);
+            const unit = { second: 1, sec: 1, minute: 60, min: 60, hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 }[rel[2].toLowerCase()];
+            return new Date(Date.now() - n * unit * 1000).toISOString();
+        }
+        const parsed = new Date(text);
+        return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+    }
+
+    // Chapters already accepted by muffin-rss, so each is only sent once, and
+    // whether a full backfill has ever finished for the story.
+    function backfillState(id) {
+        return load(CHAPTERS_KEY, {})[id] || { ids: [], complete: false };
+    }
+
+    function saveBackfillState(id, change) {
+        const all = load(CHAPTERS_KEY, {});
+        all[id] = { ...(all[id] || { ids: [], complete: false }), ...change(all[id] || { ids: [], complete: false }) };
+        store(CHAPTERS_KEY, all);
+    }
+
+    // Returns how many chapters were new to this script, or null when muffin-rss
+    // doesn't know the story yet (try again on a later visit).
+    async function pushChapters(ident, chapters) {
+        const { muffinUrl, muffinToken } = getSettings();
+        if (!muffinToken) return null;
+        const id = `${ident.source}::${ident.storyId}`;
+        const sent = new Set(backfillState(id).ids);
+        const fresh = chapters.filter(c => c.id && c.title && !sent.has(c.id))
+            .map(({ id: cid, title, date }) => (date ? { id: cid, title, date } : { id: cid, title }));
+        if (fresh.length === 0) return 0;
+
+        const r = await request({
+            method: 'POST',
+            url: muffinUrl.replace(/\/?$/, '/') + 'api/push/metadata',
+            headers: { Authorization: 'Bearer ' + muffinToken, 'Content-Type': 'application/json' },
+            data: JSON.stringify({ stories: [{ source: ident.source, story_id: ident.storyId, chapters: fresh }] }),
+        });
+        if (r.status !== 200) {
+            throw new Error(`muffin-rss chapter push failed (${r.status})`);
+        }
+        const result = JSON.parse(r.responseText).results?.[0];
+        if (result?.status === 'error') throw new Error(`muffin-rss rejected chapters: ${result.error}`);
+        if (result?.status === 'unknown') return null;
+        saveBackfillState(id, s => ({ ids: [...new Set([...s.ids, ...fresh.map(c => c.id)])] }));
+        return fresh.length;
+    }
+
+    function backfillChapters(adapter, ident) {
+        if (!adapter.backfill || !getSettings().muffinToken) return;
+        const id = `${ident.source}::${ident.storyId}`;
+        const state = backfillState(id);
+        adapter.backfill({
+            ident,
+            story: getStory(ident),
+            sent: new Set(state.ids),
+            complete: state.complete,
+            push: chapters => pushChapters(ident, chapters),
+            markComplete: () => saveBackfillState(id, () => ({ complete: true })),
+        }).catch(logError);
     }
 
     function el(tag, props = {}, ...children) {
@@ -1188,10 +1331,13 @@
         const chapter = await adapter.chapter?.(getStory(ident));
         if (chapter) {
             setupChapter(adapter, ident, chapter, bar);
-            return;
+        } else {
+            const index = adapter.index?.();
+            if (index) setupIndex(adapter, ident, index, bar);
         }
-        const index = adapter.index?.();
-        if (index) setupIndex(adapter, ident, index, bar);
+
+        // After setup, which is where AO3 single-chapter works learn their chapter ID.
+        backfillChapters(adapter, ident);
     }
 
     main().catch(e => console.error('[Subscribe to Story]', e));
