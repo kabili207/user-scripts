@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Subscribe to Story
 // @namespace    http://muffin.dev/
-// @version      2.3.0
+// @version      2.3.1
 // @description  Subscribe to stories in FreshRSS and track reading progress
 // @author       Amy Nagle
 // @match        https://*.scribblehub.com/*
@@ -456,7 +456,9 @@
 
         try {
             const r = await request({
-                method: 'PUT',
+                // Not PUT: AdGuard on Android relays this through a page XHR to
+                // local.adguard.org with the same method, and a PUT fails its preflight.
+                method: 'POST',
                 url: muffinUrl.replace(/\/?$/, '/') + 'api/progress',
                 headers: { Authorization: 'Bearer ' + muffinToken, 'Content-Type': 'application/json' },
                 data: JSON.stringify({ stories }),
@@ -542,6 +544,12 @@
         return ahead[0] ?? null;
     }
 
+    // Managers report network failures differently; keep whatever they give us.
+    function errorDetail(r) {
+        const parts = [r?.status, r?.statusText, r?.error].filter(Boolean);
+        return parts.length > 0 ? ` (${parts.join(' ')})` : '';
+    }
+
     function request(opts) {
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
@@ -549,7 +557,7 @@
                 timeout: 20000,
                 ...opts,
                 onload: resolve,
-                onerror: () => reject(new Error(`Network error: ${opts.url}`)),
+                onerror: r => reject(new Error(`Network error: ${opts.url}${errorDetail(r)}`)),
                 ontimeout: () => reject(new Error(`Timed out: ${opts.url}`)),
             });
         });
