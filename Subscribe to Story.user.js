@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Subscribe to Story
 // @namespace    http://muffin.dev/
-// @version      2.2.0
+// @version      2.3.0
 // @description  Subscribe to stories in FreshRSS and track reading progress
 // @author       Amy Nagle
 // @match        https://*.scribblehub.com/*
@@ -36,6 +36,9 @@
     const STORY_PREFIX = 'story:';
     const SUBS_TTL = 60 * 60 * 1000;
     const EXPORT_VERSION = 1;
+    const SYNC_KEY = 'sync:pushed';
+    const SYNC_STATUS_KEY = 'sync:status';
+    const PUSH_DELAY = 15000;
 
     const DEFAULT_SETTINGS = {
         freshrssUrl: 'https://rss.openmuffin.com/',
@@ -43,7 +46,10 @@
         freshrssPass: '',
         freshrssLabel: 'Stories',
         muffinUrl: 'https://feed.muffin.dev/',
+        muffinToken: '',
     };
+
+    const logError = e => console.error('[Subscribe to Story]', e);
 
     const STATE_TEXT = {
         idle: 'Add Feed',
@@ -410,7 +416,69 @@
         mutate(story);
         story.updatedAt = Date.now();
         store(storyKey(ident), story);
+        schedulePush();
         return story;
+    }
+
+    // Push-only sync: the phone is the source of truth and muffin-rss replaces
+    // each pushed story's progress. Only stories changed since their last push
+    // are sent, tracked by the updatedAt each one had when it was pushed.
+    let pushing = null;
+    let pushTimer = null;
+
+    function pushProgress() {
+        pushing ??= pushChanged().finally(() => { pushing = null; });
+        return pushing;
+    }
+
+    // Position saves happen on every scroll pause, so wait for a quiet spell.
+    function schedulePush() {
+        clearTimeout(pushTimer);
+        pushTimer = setTimeout(() => pushProgress().catch(logError), PUSH_DELAY);
+    }
+
+    async function pushChanged() {
+        const { muffinUrl, muffinToken } = getSettings();
+        if (!muffinToken) return 0;
+
+        const pushed = load(SYNC_KEY, {});
+        const stories = {};
+        for (const key of GM_listValues()) {
+            if (!key.startsWith(STORY_PREFIX)) continue;
+            const id = key.slice(STORY_PREFIX.length);
+            const s = load(key, null);
+            if (s?.updatedAt > (pushed[id] || 0)) {
+                stories[id] = { read: s.read || {}, position: s.position || null, updatedAt: s.updatedAt };
+            }
+        }
+        const count = Object.keys(stories).length;
+        if (count === 0) return 0;
+
+        try {
+            const r = await request({
+                method: 'PUT',
+                url: muffinUrl.replace(/\/?$/, '/') + 'api/progress',
+                headers: { Authorization: 'Bearer ' + muffinToken, 'Content-Type': 'application/json' },
+                data: JSON.stringify({ stories }),
+            });
+            if (r.status !== 200) {
+                throw new Error(`muffin-rss sync failed (${r.status})`);
+            }
+            const result = JSON.parse(r.responseText);
+            if (result.invalid.length > 0) console.warn('[Subscribe to Story] rejected by muffin-rss:', result.invalid);
+
+            // Stale and invalid stories would be refused again, so they count as done too.
+            const latest = load(SYNC_KEY, {});
+            for (const id of [...result.accepted, ...result.stale, ...result.invalid]) {
+                latest[id] = stories[id].updatedAt;
+            }
+            store(SYNC_KEY, latest);
+            store(SYNC_STATUS_KEY, { at: Date.now(), message: `Pushed ${result.accepted.length} of ${count} stories` });
+            return count;
+        } catch (e) {
+            store(SYNC_STATUS_KEY, { at: Date.now(), message: e.message });
+            throw e;
+        }
     }
 
     // The newer record wins field by field, but read chapters are unioned so an
@@ -689,6 +757,7 @@
             ['freshrssPass', 'FreshRSS API password', 'password'],
             ['freshrssLabel', 'FreshRSS category', 'text'],
             ['muffinUrl', 'muffin-rss URL', 'url'],
+            ['muffinToken', 'muffin-rss API token', 'password'],
         ];
         const inputs = {};
         const dialog = el('dialog', { className: 'sts-dialog' }, el('h2', {}, 'Story settings'));
@@ -700,6 +769,10 @@
 
         const status = el('p', { className: 'sts-status' });
         const backup = el('textarea', { rows: 5, placeholder: 'Paste an export here, then press Import' });
+        const lastSync = load(SYNC_STATUS_KEY, null);
+        const syncLine = el('p', { className: 'sts-status' }, lastSync
+            ? `${new Date(lastSync.at).toLocaleString()}: ${lastSync.message}`
+            : (s.muffinToken ? 'Not pushed yet.' : 'Add an API token to push progress to muffin-rss.'));
         const report = fn => () => {
             try {
                 status.textContent = fn();
@@ -718,6 +791,7 @@
                     GM_deleteValue(SUBS_KEY);
                     dialog.close();
                     onSaved();
+                    pushProgress().catch(logError);
                 }),
                 button('Close', () => dialog.close()),
             ),
@@ -733,6 +807,24 @@
                 button('Import', report(() => `Imported ${importData(backup.value)} stories.`)),
             ),
             status,
+            el('h2', {}, 'Sync'),
+            syncLine,
+            el('div', { className: 'sts-actions' },
+                button('Push all now', async () => {
+                    if (!getSettings().muffinToken) {
+                        syncLine.textContent = 'Save an API token first.';
+                        return;
+                    }
+                    GM_deleteValue(SYNC_KEY);
+                    syncLine.textContent = 'Pushing…';
+                    try {
+                        const n = await pushProgress();
+                        syncLine.textContent = n ? `Pushed ${n} stories.` : 'Nothing to push.';
+                    } catch (e) {
+                        syncLine.textContent = e.message;
+                    }
+                }),
+            ),
         );
 
         const host = shadowHost('', dialog);
@@ -972,6 +1064,12 @@
         }
 
         setupFeed(ident, bar);
+
+        // Leaving for another tab or app is the last reliable moment on a phone.
+        pushProgress().catch(logError);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) pushProgress().catch(logError);
+        });
 
         const chapter = await adapter.chapter?.(getStory(ident));
         if (chapter) {
