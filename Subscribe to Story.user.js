@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Subscribe to Story
 // @namespace    http://muffin.dev/
-// @version      2.1.0
+// @version      2.1.1
 // @description  Subscribe to stories in FreshRSS and track reading progress
 // @author       Amy Nagle
 // @match        https://*.scribblehub.com/*
@@ -75,7 +75,11 @@
                 }
                 const nav = document.querySelector('.next_nav_links');
                 if (nav) {
-                    nav.after(el('div', { className: 'sts-row' }, node));
+                    // The container behind the nav is white even in dark mode;
+                    // its children paint their own backgrounds.
+                    const row = el('div', { className: 'sts-row' }, node);
+                    row.style.backgroundColor = getComputedStyle(nav).backgroundColor;
+                    nav.after(row);
                     return true;
                 }
                 return false;
@@ -160,7 +164,10 @@
         },
     ];
 
-    const CSS = `
+    // Only what has to style the site's own elements lives in the page. Everything
+    // the script draws goes in a shadow root (see shadowHost) so site CSS can't
+    // restyle it; SH's dark mode was overriding labels and inputs.
+    const PAGE_CSS = `
         :root {
             --sts-on-accent: #fff;
             --sts-idle: #337ab7;
@@ -176,15 +183,13 @@
             --sts-muted: light-dark(#666, #999);
             --sts-warn-bg: light-dark(#fff4d6, #3a2f12);
             --sts-warn-border: light-dark(#e0b040, #8a6d1f);
-            --sts-next-row: light-dark(#d9ecff, #1d3550);
         }
 
-        .sts-bar {
-            display: inline-flex;
-            flex-wrap: wrap;
-            gap: 4px;
-            align-items: center;
+        .sts-host {
+            display: inline-block;
             vertical-align: middle;
+
+            &.sts-block { display: block; }
 
             &.sts-floating {
                 position: fixed;
@@ -195,12 +200,37 @@
         }
 
         .sts-row {
-            margin: 8px 0;
+            padding: 8px 0;
             text-align: center;
         }
 
         .sts-span-all {
             grid-column: 1 / -1;
+        }
+
+        .sts-read {
+            opacity: .55;
+
+            & a::before { content: "\\2713  "; }
+        }
+
+        .sts-next {
+            box-shadow: inset 4px 0 var(--sts-idle);
+        }
+    `;
+
+    const UI_CSS = `
+        :host {
+            all: initial;
+            color-scheme: light dark;
+            font: 14px/1.4 system-ui, sans-serif;
+        }
+
+        .sts-bar {
+            display: inline-flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            align-items: center;
         }
 
         .sts-btn {
@@ -217,7 +247,7 @@
             cursor: pointer;
 
             &[hidden] { display: none; }
-            &:hover { color: var(--sts-on-accent); background: var(--sts-idle-hover); }
+            &:hover { background: var(--sts-idle-hover); }
             &[data-state="added"], &[data-state="read"] { background: var(--sts-added); }
             &[data-state="added"] { cursor: default; }
             &[data-state="failed"] { background: var(--sts-failed); }
@@ -226,7 +256,6 @@
         }
 
         .sts-banner {
-            color-scheme: light dark;
             display: flex;
             flex-wrap: wrap;
             gap: 8px;
@@ -237,13 +266,11 @@
             border-radius: 6px;
             color: var(--sts-panel-text);
             background: var(--sts-warn-bg);
-            font: 14px/1.4 system-ui, sans-serif;
 
             & p { flex: 1 1 100%; margin: 0; }
         }
 
         .sts-toast {
-            color-scheme: light dark;
             position: fixed;
             left: 50%;
             bottom: 60px;
@@ -256,31 +283,20 @@
             border-radius: 6px;
             color: var(--sts-panel-text);
             background: var(--sts-panel-bg);
-            font: 14px/1.4 system-ui, sans-serif;
             transform: translateX(-50%);
         }
 
-        .sts-read {
-            opacity: .55;
-
-            & a::before { content: "\\2713  "; }
-        }
-
-        .sts-next {
-            background: var(--sts-next-row) !important;
-        }
-
         .sts-dialog {
-            color-scheme: light dark;
+            box-sizing: border-box;
             width: min(28rem, calc(100vw - 32px));
+            max-height: calc(100dvh - 32px);
             padding: 16px;
             border: 1px solid var(--sts-panel-border);
             border-radius: 8px;
             color: var(--sts-panel-text);
             background: var(--sts-panel-bg);
-            font: 14px/1.4 system-ui, sans-serif;
 
-            & h2 { margin: 0 0 12px; font-size: 18px; }
+            & h2 { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
 
             & label {
                 display: grid;
@@ -559,6 +575,13 @@
         return true;
     }
 
+    function shadowHost(className, ...nodes) {
+        const host = el('span', { className: 'sts-host ' + className });
+        const root = host.attachShadow({ mode: 'open' });
+        root.append(el('style', {}, UI_CSS), ...nodes);
+        return host;
+    }
+
     function createBar() {
         const icon = el('span');
         icon.innerHTML = RSS_ICON;
@@ -569,7 +592,7 @@
         const root = el('span', { className: 'sts-bar' }, feed, gear);
 
         return {
-            root,
+            host: shadowHost('', root),
             feed,
             gear,
             state: null,
@@ -587,15 +610,16 @@
 
     function showToast(text, actionText, onAction) {
         const toast = el('div', { className: 'sts-toast', role: 'status' }, text);
-        const timer = setTimeout(() => toast.remove(), 6000);
+        const host = shadowHost('', toast);
+        const timer = setTimeout(() => host.remove(), 6000);
         if (actionText) {
             toast.append(button(actionText, () => {
                 clearTimeout(timer);
-                toast.remove();
+                host.remove();
                 onAction();
             }));
         }
-        document.body.append(toast);
+        document.body.append(host);
     }
 
     function openSettings(onSaved) {
@@ -652,8 +676,9 @@
             status,
         );
 
-        dialog.addEventListener('close', () => dialog.remove());
-        document.body.append(dialog);
+        const host = shadowHost('', dialog);
+        dialog.addEventListener('close', () => host.remove());
+        document.body.append(host);
         dialog.showModal();
     }
 
@@ -704,25 +729,40 @@
     // Positions are a paragraph index plus how far into that paragraph the top of
     // the screen is, so they survive font size and orientation changes. pct is
     // the fallback when the author has edited the chapter since.
-    function readPosition(content) {
+    function readPosition(content, top) {
         const blocks = visibleBlocks(content);
-        const para = blocks.findIndex(b => b.getBoundingClientRect().bottom > 0);
+        const para = blocks.findIndex(b => b.getBoundingClientRect().bottom > top);
         if (para < 0) return null;
         const r = blocks[para].getBoundingClientRect();
         const c = content.getBoundingClientRect();
         return {
             para,
-            offset: clamp01(-r.top / r.height),
-            pct: clamp01(-c.top / c.height),
+            offset: clamp01((top - r.top) / r.height),
+            pct: clamp01((top - c.top) / c.height),
         };
     }
 
-    function positionY(pos, content) {
+    // How far to scroll so the saved spot sits at the top of the scroller.
+    function positionDelta(pos, content, top) {
         const target = visibleBlocks(content)[pos.para];
         if (target) {
-            return target.getBoundingClientRect().top + scrollY + pos.offset * target.offsetHeight;
+            return target.getBoundingClientRect().top + pos.offset * target.offsetHeight - top;
         }
-        return content.getBoundingClientRect().top + scrollY + pos.pct * content.offsetHeight;
+        const c = content.getBoundingClientRect();
+        return c.top + pos.pct * c.height - top;
+    }
+
+    // Normally the document, but a layout can scroll an inner element instead.
+    function scrollerFor(node) {
+        for (let n = node.parentElement; n && n !== document.body; n = n.parentElement) {
+            const { overflowY } = getComputedStyle(n);
+            if ((overflowY === 'auto' || overflowY === 'scroll') && n.scrollHeight > n.clientHeight) return n;
+        }
+        return document.scrollingElement;
+    }
+
+    function scrollerTop(scroller) {
+        return scroller === document.scrollingElement ? 0 : Math.max(0, scroller.getBoundingClientRect().top);
     }
 
     function setupChapter(adapter, ident, chapter, bar) {
@@ -731,9 +771,10 @@
         let userScrolled = false;
         let settleTimer = null;
 
-        const scrollQuietly = y => {
+        const scroller = () => scrollerFor(content);
+        const scrollQuietly = (target, to) => {
             quietUntil = Date.now() + 500;
-            scrollTo(0, y);
+            target.scrollTop = to;
         };
 
         const readButton = el('button', { type: 'button', className: 'sts-btn' });
@@ -762,18 +803,20 @@
         const saved = story.position;
         const finishedBefore = story.read[id] && saved?.pct > 0.9;
         if (saved?.chapterId === id && !location.hash && saved.pct > 0.02 && !finishedBefore) {
-            const startY = scrollY;
-            const restore = () => scrollQuietly(positionY(saved, content));
+            const target = scroller();
+            const startY = target.scrollTop;
+            const restore = () => scrollQuietly(target,
+                target.scrollTop + positionDelta(saved, content, scrollerTop(target)));
             restore();
             // Images and ads above the text shift the layout after load.
             if (document.readyState !== 'complete') {
                 addEventListener('load', () => { if (!userScrolled) restore(); }, { once: true });
             }
-            showToast(`Resumed at ${Math.round(saved.pct * 100)}%`, 'Undo', () => scrollQuietly(startY));
+            showToast(`Resumed at ${Math.round(saved.pct * 100)}%`, 'Undo', () => scrollQuietly(target, startY));
         }
 
         const onSettled = () => {
-            const pos = readPosition(content);
+            const pos = readPosition(content, scrollerTop(scroller()));
             const reachedEnd = content.getBoundingClientRect().bottom <= innerHeight;
             updateStory(ident, s => {
                 if (pos) s.position = { chapterId: id, ...pos, at: Date.now() };
@@ -783,17 +826,20 @@
         };
 
         // Only real scrolling counts, so a short chapter isn't marked read just by
-        // opening it, and restoring a position doesn't mark anything.
-        addEventListener('scroll', () => {
+        // opening it, and restoring a position doesn't mark anything. Capturing
+        // catches inner scrollers; the target check skips carousels and the like.
+        document.addEventListener('scroll', e => {
             if (Date.now() < quietUntil) return;
+            if (e.target !== document && !e.target.contains?.(content)) return;
             userScrolled = true;
             clearTimeout(settleTimer);
             settleTimer = setTimeout(onSettled, 400);
-        }, { passive: true });
+        }, { capture: true, passive: true });
     }
 
     function showSkipWarning(adapter, ident, content, gap) {
         const banner = el('div', { className: 'sts-banner', role: 'alert' });
+        const host = shadowHost('sts-block', banner);
         const text = gap.length === 1
             ? "You haven't read the previous chapter."
             : `You haven't read ${gap.length} earlier chapters.`;
@@ -808,11 +854,11 @@
             button('Mark read', () => {
                 const now = Date.now();
                 updateStory(ident, s => { for (const cid of gap) s.read[cid] = now; });
-                banner.remove();
+                host.remove();
             }),
-            button('Dismiss', () => banner.remove()),
+            button('Dismiss', () => host.remove()),
         );
-        content.before(banner);
+        content.before(host);
     }
 
     function setupIndex(adapter, ident, index, bar) {
@@ -856,13 +902,13 @@
         const match = adapter && location.pathname.match(adapter.storyPath);
         if (!match) return;
 
-        GM_addStyle(CSS);
+        GM_addStyle(PAGE_CSS);
         const ident = { source: adapter.source, storyId: match[1] };
         const bar = createBar();
 
-        if (!adapter.mount(bar.root)) {
-            bar.root.classList.add('sts-floating');
-            document.body.append(bar.root);
+        if (!adapter.mount(bar.host)) {
+            bar.host.classList.add('sts-floating');
+            document.body.append(bar.host);
         }
 
         setupFeed(ident, bar);
