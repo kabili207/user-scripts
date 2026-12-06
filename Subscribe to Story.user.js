@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Subscribe to Story
 // @namespace    http://muffin.dev/
-// @version      2.1.1
+// @version      2.2.0
 // @description  Subscribe to stories in FreshRSS and track reading progress
 // @author       Amy Nagle
 // @match        https://*.scribblehub.com/*
@@ -55,7 +55,7 @@
 
     const RSS_ICON = '<svg viewBox="0 0 8 8" width="1em" height="1em" aria-hidden="true"><circle cx="1.5" cy="6.5" r="1.5" fill="currentColor"/><path d="M0 3a5 5 0 0 1 5 5H3.5A3.5 3.5 0 0 0 0 4.5zM0 0a8 8 0 0 1 8 8H6.5A6.5 6.5 0 0 0 0 1.5z" fill="currentColor"/></svg>';
 
-    const chapterIdIn = href => (href || '').match(/\/chapter\/(\d+)/)?.[1] ?? null;
+    const chapterIdIn = href => (href || '').match(/\/chapters?\/(\d+)/)?.[1] ?? null;
 
     // Story keys match the muffin-rss feed GUID prefix ("rr::12345"), so progress
     // can later be synced to muffin-rss without any mapping.
@@ -160,7 +160,51 @@
             source: 'ao3',
             host: /(^|\.)archiveofourown\.org$/,
             storyPath: /^\/works\/(\d+)/,
-            mount: node => appendListItem('#feedback ul.actions', node),
+            mount(node) {
+                if (appendListItem('#feedback ul.actions', node)) return true;
+                const heading = document.querySelector('#main h2.heading');
+                if (!heading) return false;
+                heading.after(el('div', { className: 'sts-row' }, node));
+                return true;
+            },
+            chapterUrl: (storyId, chapterId) => `https://archiveofourown.org/works/${storyId}/chapters/${chapterId}`,
+            // Every chapter page carries the full chapter list in its jump menu.
+            // Single-chapter works have no chapter ID on the page at all, so it
+            // comes from the navigate page (the same source muffin-rss uses).
+            async chapter(story) {
+                const chapters = document.querySelectorAll('#chapters > .chapter');
+                if (chapters.length > 1) return null; // "Entire Work" view
+                const options = [...document.querySelectorAll('select#selected_id option')];
+                if (options.length > 0) {
+                    const content = chapters[0]?.querySelector('.userstuff[role="article"]');
+                    if (!content) return null;
+                    return {
+                        id: (options.find(o => o.selected) || options[0]).value,
+                        content,
+                        prevId: chapterIdIn(document.querySelector('li.chapter.previous a')?.getAttribute('href')),
+                        order: Object.fromEntries(options.map((o, i) => [o.value, i])),
+                    };
+                }
+                const content = document.querySelector('#chapters > .userstuff');
+                if (!content) return null;
+                const known = Object.keys(story.order);
+                const order = known.length === 1 ? story.order : await ao3NavigateOrder(story.storyId);
+                const ids = Object.keys(order);
+                return ids.length === 1 ? { id: ids[0], content, prevId: null, order } : null;
+            },
+            index() {
+                const container = document.querySelector('ol.chapter');
+                if (!container || !location.pathname.endsWith('/navigate')) return null;
+                const rows = () => [...container.querySelectorAll('li')]
+                    .map(li => ({ el: li, id: chapterIdIn(li.querySelector('a')?.getAttribute('href')) }))
+                    .filter(row => row.id);
+                return {
+                    container,
+                    complete: true,
+                    order: () => Object.fromEntries(rows().map((row, i) => [row.id, i])),
+                    rows,
+                };
+            },
         },
     ];
 
@@ -555,6 +599,21 @@
         return null;
     }
 
+    async function ao3NavigateOrder(storyId) {
+        try {
+            const r = await fetch(`/works/${storyId}/navigate`);
+            if (!r.ok) return {};
+            const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+            const ids = [...doc.querySelectorAll('ol.chapter li a')]
+                .map(a => chapterIdIn(a.getAttribute('href')))
+                .filter(Boolean);
+            return Object.fromEntries(ids.map((id, i) => [id, i]));
+        } catch (e) {
+            console.error('[Subscribe to Story]', e);
+            return {};
+        }
+    }
+
     function el(tag, props = {}, ...children) {
         const node = document.createElement(tag);
         Object.assign(node, props);
@@ -766,7 +825,8 @@
     }
 
     function setupChapter(adapter, ident, chapter, bar) {
-        const { id, content, prevId } = chapter;
+        const { id, content, prevId, order } = chapter;
+        if (order) updateStory(ident, s => { s.order = order; });
         let quietUntil = 0;
         let userScrolled = false;
         let settleTimer = null;
@@ -897,7 +957,7 @@
         }).observe(index.container, { childList: true, subtree: true });
     }
 
-    function main() {
+    async function main() {
         const adapter = ADAPTERS.find(a => a.host.test(location.hostname));
         const match = adapter && location.pathname.match(adapter.storyPath);
         if (!match) return;
@@ -913,7 +973,7 @@
 
         setupFeed(ident, bar);
 
-        const chapter = adapter.chapter?.();
+        const chapter = await adapter.chapter?.(getStory(ident));
         if (chapter) {
             setupChapter(adapter, ident, chapter, bar);
             return;
@@ -922,5 +982,5 @@
         if (index) setupIndex(adapter, ident, index, bar);
     }
 
-    main();
+    main().catch(e => console.error('[Subscribe to Story]', e));
 })();
