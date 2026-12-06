@@ -1,379 +1,880 @@
 // ==UserScript==
 // @name         Subscribe to Story
 // @namespace    http://muffin.dev/
-// @version      1.4
-// @description  Directly subscribe to a story in FreshRSS
+// @version      2.1.0
+// @description  Subscribe to stories in FreshRSS and track reading progress
 // @author       Amy Nagle
 // @match        https://*.scribblehub.com/*
 // @match        https://scribblehub.com/*
 // @match        https://www.royalroad.com/*
 // @match        https://archiveofourown.org/*
+// @match        https://www.archiveofourown.org/*
 // @icon         data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_listValues
+// @grant        GM_deleteValue
 // @grant        GM_addStyle
+// @grant        GM_setClipboard
+// @grant        GM_xmlhttpRequest
+// @connect      feed.muffin.dev
+// @connect      rss.openmuffin.com
+// @connect      *
+// @updateURL    https://raw.githubusercontent.com/kabili207/user-scripts/master/Subscribe%20to%20Story.user.js
+// @downloadURL  https://raw.githubusercontent.com/kabili207/user-scripts/master/Subscribe%20to%20Story.user.js
 // ==/UserScript==
 
-(function() {
+// Must run under AdGuard, which supports a subset of the GM API.
+// Check with tools/check-adguard-grants.sh before committing.
+
+(function () {
     'use strict';
 
-    const FR_BASE = "https://rss.openmuffin.com/";
-    const API_BASE = FR_BASE + "api/greader.php";
-    const LOGO_URL = FR_BASE + "themes/icons/favicon.svg";
+    const SETTINGS_KEY = 'settings';
+    const AUTH_KEY = 'freshrss:auth';
+    const SUBS_KEY = 'freshrss:subs';
+    const STORY_PREFIX = 'story:';
+    const SUBS_TTL = 60 * 60 * 1000;
+    const EXPORT_VERSION = 1;
 
-    const FR_USER = "kabili";
-    const FR_PASS = "NiVxAmdPQ2xSJfBDo4n4";
-    const FR_LABEL = "user/-/label/Stories";
-
-    const STATE = {
-        PENDING: "pending",
-        ADDED: "added",
-        FAILED: "failed",
-        UNKNOWN: "unknown",
-    }
-
-    const location = window.location;
-    const loadDate = Date.now();
-    var currState = STATE.UNKNOWN;
-    var feedUrl = location.href;
-    var linkElement = null;
-    var textElement = null;
-    var baseStyles = [];
-
-    var fr_auth = {};
-    var fr_token = null;
-
-
-    function setSubscribeState(status) {
-        currState = status;
-        linkElement.className = "";
-        linkElement.classList.add(...baseStyles);
-
-        switch (status) {
-            case STATE.PENDING:
-                linkElement.classList.add("fresh-pending");
-                textElement.innerText = "Pending";
-                break;
-            case STATE.ADDED:
-                linkElement.classList.add("fresh-added");
-                textElement.innerText = "Subscribed!";
-                break;
-            case STATE.FAILED:
-                linkElement.classList.add("fresh-failed");
-                textElement.innerText = "Failed";
-                break;
-            default:
-                linkElement.classList.add("fresh-normal");
-                textElement.innerText = "Add Feed";
-                break;
-        }
-    }
-
-    function getFeedUrl() {
-        setSubscribeState(STATE.PENDING);
-        const http = new XMLHttpRequest();
-        const url = new URL('https://feed.muffin.dev/api/feed');
-        url.search = new URLSearchParams({ url: location.href }).toString();
-        http.onload = e => {
-            console.log(http.responseText);
-            feedUrl = http.responseText;
-            initReaderApi(checkIfSubscribed);
-        }
-        http.onerror = e => {
-            console.log(http.responseText);
-            setSubscribeState(STATE.FAILED);
-        }
-        http.open("GET", url, true);
-        http.send();
-    }
-
-    function checkIfSubscribed() {
-        const url = new URL(API_BASE + "/reader/api/0/stream/contents/feed/" + encodeURIComponent(feedUrl));
-        url.search = new URLSearchParams({
-            n: 1, // Results to return
-            //ck: Math.floor(Date.now() / 1000), // Current timestamp
-            //nt: Math.floor(Date.now() / 1000), // Stop time
-            client: "kabi-TM-Subscribe",
-        }).toString();
-        getReaderApi("GET", url, null, response => {
-            var data = JSON.parse(response);
-            setSubscribeState(data.items.length > 0 ? STATE.ADDED : STATE.UNKNOWN);
-            console.log(data);
-        });
-    }
-
-    function getReaderApi(method, url, data, callback) {
-        const http = new XMLHttpRequest();
-        http.onload = e => {
-            callback(http.responseText);
-        }
-        http.onerror = e => {
-            console.log(http.responseText);
-            setSubscribeState(STATE.FAILED);
-        }
-        http.open(method, url, true);
-        http.setRequestHeader('Authorization','GoogleLogin auth='+fr_auth.Auth);
-        if(method == "POST") {
-            withToken(() => {
-                data.append("T", fr_token);
-                http.send(data);
-            });
-        } else {
-            http.send(data);
-        }
-    }
-
-
-    function getText(response) {
-        return response.text()
-    }
-
-    function getJson(response) {
-        return response.json()
-    }
-
-    function initReaderApi(callback) {
-        fetch(API_BASE + "/accounts/ClientLogin", {
-            method: "post",
-            body: new URLSearchParams({
-                Email: FR_USER,
-                Passwd: FR_PASS
-            })
-        })
-        .then(getText)
-        .then(resp => {
-            console.log(resp);
-            const pattern = /^(\w+)=(.+)$/gm;
-            for (const [fullMatch, key, value] of resp.matchAll(pattern)) {
-                fr_auth[key] = value === "null" ? null : value;
-            }
-            callback();
-        });
-    }
-
-    function withToken(callback) {
-        if (fr_token !== null) {
-            callback();
-        } else {
-            const http = new XMLHttpRequest();
-            const url = new URL(API_BASE + "/reader/api/0/token");
-            http.onload = e => {
-                fr_token = http.responseText;
-                callback();
-            }
-            http.open("GET", url, true);
-            http.setRequestHeader('Authorization','GoogleLogin auth='+fr_auth.Auth);
-            http.send();
-        }
-    }
-
-    function addToFreshRSS() {
-        if (currState == STATE.PENDING || currState == STATE.ADDED) {
-            return;
-        }
-        setSubscribeState(STATE.PENDING);
-        console.log("Adding " + location.href);
-
-        const url = new URL(API_BASE + "/reader/api/0/subscription/edit");
-        url.search = new URLSearchParams({ client: "kabi-TM-Subscribe", s:"feed/" + feedUrl }).toString();
-        var data = new FormData();
-        //data.append("s", "feed/" + feedUrl);
-        data.append("ac", "subscribe");
-        data.append("a", FR_LABEL);
-        getReaderApi("POST", url, data, response => {
-            setSubscribeState(response == "OK" ? STATE.ADDED : STATE.UNKNOWN);
-        });
+    const DEFAULT_SETTINGS = {
+        freshrssUrl: 'https://rss.openmuffin.com/',
+        freshrssUser: '',
+        freshrssPass: '',
+        freshrssLabel: 'Stories',
+        muffinUrl: 'https://feed.muffin.dev/',
     };
 
-    if (location.host.endsWith(".scribblehub.com")) {
-        var navLinks = document.querySelector(".next_nav_links");
-        var readButtons = document.querySelector(".read_buttons,.read_buttons_mb");
+    const STATE_TEXT = {
+        idle: 'Add Feed',
+        pending: 'Pending',
+        added: 'Subscribed',
+        failed: 'Failed, retry',
+        setup: 'Set up feed',
+    };
 
-        GM_addStyle(`
-                .btn-fresh .btn_read { margin-left: 5px; }
-                .read_buttons { width: 350px; }
-                .fresh-normal .btn_read,
-                .fresh-normal .sa_tip
-                    { border-color: #044673; background-color: #065992;}
-                .fresh-added .btn_read,
-                .fresh-added .sa_tip
-                    { border-color: #45764b; background-color: #138221;}
-                .fresh-failed .btn_read,
-                .fresh-failed .sa_tip
-                    { border-color: #8a1a18; background-color: #a61f1c;}
-                .fresh-pending .btn_read,
-                .fresh-pending .sa_tip
-                    { border-color: #636363; background-color: #808080;}
-            `);
+    const RSS_ICON = '<svg viewBox="0 0 8 8" width="1em" height="1em" aria-hidden="true"><circle cx="1.5" cy="6.5" r="1.5" fill="currentColor"/><path d="M0 3a5 5 0 0 1 5 5H3.5A3.5 3.5 0 0 0 0 4.5zM0 0a8 8 0 0 1 8 8H6.5A6.5 6.5 0 0 0 0 1.5z" fill="currentColor"/></svg>';
 
-        if (readButtons) {
-            linkElement = document.createElement("a");
-            baseStyles = ["btn-fresh"];
-            linkElement.id = "__rss-add-feed";
-            linkElement.onclick = e => addToFreshRSS();
-            linkElement.classList.add(...baseStyles);
-            readButtons.appendChild(linkElement);
-            //readButtons.insertBefore(linkElement, readButtons.firstElementChild.nextSibling);
+    const chapterIdIn = href => (href || '').match(/\/chapter\/(\d+)/)?.[1] ?? null;
 
+    // Story keys match the muffin-rss feed GUID prefix ("rr::12345"), so progress
+    // can later be synced to muffin-rss without any mapping.
+    //
+    // chapter() describes the current chapter page, index() the story's chapter
+    // list. Positions in index().order only need to be comparable within a story.
+    const ADAPTERS = [
+        {
+            source: 'sh',
+            host: /(^|\.)scribblehub\.com$/,
+            storyPath: /^\/(?:story|series|read)\/(\d+)/,
+            mount(node) {
+                const buttons = document.querySelector('.read_buttons, .read_buttons_mb');
+                if (buttons) {
+                    buttons.append(node);
+                    return true;
+                }
+                const nav = document.querySelector('.next_nav_links');
+                if (nav) {
+                    nav.after(el('div', { className: 'sts-row' }, node));
+                    return true;
+                }
+                return false;
+            },
+            chapterUrl: (storyId, chapterId) => `https://www.scribblehub.com/read/${storyId}/chapter/${chapterId}/`,
+            chapter() {
+                const id = chapterIdIn(location.pathname);
+                const content = document.getElementById('chp_raw');
+                if (!id || !content) return null;
+                return { id, content, prevId: chapterIdIn(document.querySelector('.prenext a.btn-prev')?.href) };
+            },
+            // The TOC is paged by AJAX, so only the visible page's order is known.
+            index() {
+                const container = document.querySelector('.wi_fic_table.main');
+                if (!container) return null;
+                return {
+                    container,
+                    complete: false,
+                    order: () => Object.fromEntries([...document.querySelectorAll('li.toc_w')]
+                        .map(li => [chapterIdIn(li.querySelector('a.toc_a')?.href), Number(li.getAttribute('order'))])
+                        .filter(([id, pos]) => id && pos)),
+                    rows: () => [...document.querySelectorAll('li.toc_w')]
+                        .map(li => ({ el: li, id: chapterIdIn(li.querySelector('a.toc_a')?.href) })),
+                };
+            },
+        },
+        {
+            // Supports both the old Bootstrap UI and the opt-in Tailwind UI.
+            source: 'rr',
+            host: /^www\.royalroad\.com$/,
+            storyPath: /^\/fiction\/(\d+)/,
+            mount(node) {
+                // Chapter pages in both UIs have an RSS link in the bottom button row.
+                const rss = document.querySelector('a[href*="/fiction/syndication/"]');
+                if (rss) {
+                    if (rss.parentElement.tagName === 'LI') {
+                        rss.closest('ul').append(el('li', {}, node));
+                    } else {
+                        rss.parentElement.append(node);
+                    }
+                    return true;
+                }
+                const follow = document.getElementById('bookmark-follow')?.closest('form')?.parentElement;
+                if (follow) {
+                    follow.append(el('div', { className: 'sts-span-all' }, node));
+                    return true;
+                }
+                const buttons = document.querySelector('.fic-buttons');
+                if (buttons) {
+                    buttons.append(el('div', { className: 'sts-row' }, node));
+                    return true;
+                }
+                return false;
+            },
+            chapterUrl: (storyId, chapterId) => `https://www.royalroad.com/fiction/chapter/${chapterId}`,
+            chapter() {
+                const id = location.pathname.match(/^\/fiction\/\d+\/[^/]+\/chapter\/(\d+)/)?.[1];
+                const content = document.querySelector('.chapter-inner.chapter-content');
+                if (!id || !content) return null;
+                const prev = document.querySelector('a[data-vt-direction="prev"]')
+                    || [...document.querySelectorAll('.nav-buttons a')].find(a => /prev/i.test(a.textContent));
+                return { id, content, prevId: chapterIdIn(prev?.getAttribute('href')) };
+            },
+            index() {
+                const container = document.getElementById('chapters');
+                if (!container) return null;
+                const chapters = readScriptJson(/window\.chapters\s*=\s*(\[.*?\]);\s*$/m);
+                return {
+                    container,
+                    complete: Boolean(chapters),
+                    order: () => Object.fromEntries((chapters || []).map(c => [String(c.id), c.order])),
+                    rows: () => [...container.querySelectorAll('tr[data-url]')]
+                        .map(tr => ({ el: tr, id: chapterIdIn(tr.dataset.url) })),
+                };
+            },
+        },
+        {
+            source: 'ao3',
+            host: /(^|\.)archiveofourown\.org$/,
+            storyPath: /^\/works\/(\d+)/,
+            mount: node => appendListItem('#feedback ul.actions', node),
+        },
+    ];
 
-            var linkWrap = document.createElement("span");
-            linkWrap.classList.add("btn_read");
-            linkElement.appendChild(linkWrap);
-
-            var linkIcon = document.createElement("i");
-            linkIcon.classList.add("fa", "fa-feed", "lib_space");
-            linkWrap.appendChild(linkIcon);
-
-            textElement = document.createElement("span");
-            textElement.innerText = "Add Feed";
-            linkWrap.appendChild(textElement);
-
-            getFeedUrl();
-
-        } else if (navLinks) {
-
-            var newDiv = document.createElement("div");
-            newDiv.classList.add("support_author", "__rss-added-links");
-            navLinks.parentNode.insertBefore(newDiv, navLinks.nextSibling);
-
-            linkElement = document.createElement("a");
-            baseStyles = ["sa_link"];
-            linkElement.id = "__rss-add-feed";
-            linkElement.onclick = e => addToFreshRSS();
-            linkElement.classList.add(...baseStyles);
-            newDiv.appendChild(linkElement);
-
-            var linkWrap = document.createElement("span");
-            linkWrap.classList.add("sa_tip");
-            linkElement.appendChild(linkWrap);
-
-            var img = document.createElement("img");
-            img.src = LOGO_URL;
-            img.classList.add("__rss-link-image");
-            linkWrap.appendChild(img);
-
-            textElement = document.createElement("span");
-            textElement.innerText = "Add to FreshRSS";
-            textElement.classList.add("tip_text","sa");
-            linkWrap.appendChild(textElement);
-
-            getFeedUrl();
-
+    const CSS = `
+        :root {
+            --sts-on-accent: #fff;
+            --sts-idle: #337ab7;
+            --sts-idle-hover: #286090;
+            --sts-added: #449d44;
+            --sts-failed: #c9302c;
+            --sts-failed-hover: #ac2925;
+            --sts-pending: #808080;
+            --sts-panel-bg: light-dark(#fff, #222);
+            --sts-panel-text: light-dark(#222, #ddd);
+            --sts-panel-border: light-dark(#bbb, #555);
+            --sts-field-bg: light-dark(#fff, #111);
+            --sts-muted: light-dark(#666, #999);
+            --sts-warn-bg: light-dark(#fff4d6, #3a2f12);
+            --sts-warn-border: light-dark(#e0b040, #8a6d1f);
+            --sts-next-row: light-dark(#d9ecff, #1d3550);
         }
-    } else if (location.host.endsWith(".royalroad.com")) {
 
-        GM_addStyle(`
-                .btn-fresh { margin-left: 5px; color: #ffffff; border-radius: 4px!important;}
-                .btn-fresh:hover { color: #ffffff;}
+        .sts-bar {
+            display: inline-flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            align-items: center;
+            vertical-align: middle;
 
-                .fresh-normal
-                    { border-color: #2e6da4; background-color: #337ab7;}
-                .fresh-normal:hover
-                    { border-color: #204d74; background-color: #286090;}
-
-                .fresh-added
-                    { background-color: #5cb85c; border-color: #4cae4c;}
-                .fresh-added:hover
-                    { background-color: #449d44; border-color: #398439;}
-
-                .fresh-failed
-                    { background-color: #d9534f; border-color: #d43f3a;}
-                .fresh-failed:hover
-                    { background-color: #c9302c; border-color: #ac2925;}
-
-                .fresh-pending
-                    { border-color: #636363; background-color: #808080;}
-                .fresh-pending:hover
-                    { border-color: #636363; background-color: #808080;}
-            `);
-
-        var rrNavLinks = document.querySelector(".portlet-footer .list-inline");
-        var rrReadButtons = document.querySelector(".read_buttons,.read_buttons_mb");
-
-        if (rrReadButtons) {
-
-        } else if (rrNavLinks) {
-            var rrListItem = document.createElement("li");
-            rrListItem.classList.add("list-item");
-            rrNavLinks.appendChild(rrListItem);
-
-            linkElement = document.createElement("a");
-            baseStyles = ["btn", "btn-sm", "btn-fresh"];
-            linkElement.id = "__rss-add-feed";
-            linkElement.onclick = e => addToFreshRSS();
-            linkElement.classList.add(...baseStyles);
-            rrListItem.appendChild(linkElement);
-            //readButtons.insertBefore(linkElement, readButtons.firstElementChild.nextSibling);
-
-            var linkIcon = document.createElement("i");
-            linkIcon.classList.add("fa", "fa-feed", "lib_space");
-            linkElement.appendChild(linkIcon);
-
-            textElement = document.createElement("span");
-            textElement.innerText = "Add Feed";
-            linkElement.appendChild(textElement);
-
-            getFeedUrl();
+            &.sts-floating {
+                position: fixed;
+                right: 12px;
+                bottom: 12px;
+                z-index: 10000;
+            }
         }
 
-    }else if (location.host.endsWith("archiveofourown.org")) {
+        .sts-row {
+            margin: 8px 0;
+            text-align: center;
+        }
 
-        GM_addStyle(`
-                .btn-fresh { margin-left: 5px; color: #ffffff; border-radius: 4px!important;}
-                .btn-fresh:hover { color: #ffffff;}
+        .sts-span-all {
+            grid-column: 1 / -1;
+        }
 
-                .btn-fresh img { height: 1em; vertical-align: middle; margin-right: .5em; }
+        .sts-btn {
+            display: inline-flex;
+            gap: 6px;
+            align-items: center;
+            padding: 6px 12px;
+            border: 0;
+            border-radius: 4px;
+            font: 600 14px/1.2 system-ui, sans-serif;
+            color: var(--sts-on-accent);
+            background: var(--sts-idle);
+            text-decoration: none;
+            cursor: pointer;
 
-                .fresh-normal
-                    { border-color: #2e6da4; background-color: #337ab7;}
-                .fresh-normal:hover
-                    { border-color: #204d74; background-color: #286090;}
+            &[hidden] { display: none; }
+            &:hover { color: var(--sts-on-accent); background: var(--sts-idle-hover); }
+            &[data-state="added"], &[data-state="read"] { background: var(--sts-added); }
+            &[data-state="added"] { cursor: default; }
+            &[data-state="failed"] { background: var(--sts-failed); }
+            &[data-state="failed"]:hover { background: var(--sts-failed-hover); }
+            &[data-state="pending"] { background: var(--sts-pending); cursor: progress; }
+        }
 
-                .fresh-added
-                    { background-color: #5cb85c; border-color: #4cae4c;}
-                .fresh-added:hover
-                    { background-color: #449d44; border-color: #398439;}
+        .sts-banner {
+            color-scheme: light dark;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+            margin: 0 0 16px;
+            padding: 10px 12px;
+            border: 1px solid var(--sts-warn-border);
+            border-radius: 6px;
+            color: var(--sts-panel-text);
+            background: var(--sts-warn-bg);
+            font: 14px/1.4 system-ui, sans-serif;
 
-                .fresh-failed
-                    { background-color: #d9534f; border-color: #d43f3a;}
-                .fresh-failed:hover
-                    { background-color: #c9302c; border-color: #ac2925;}
+            & p { flex: 1 1 100%; margin: 0; }
+        }
 
-                .fresh-pending
-                    { border-color: #636363; background-color: #808080;}
-                .fresh-pending:hover
-                    { border-color: #636363; background-color: #808080;}
-            `);
+        .sts-toast {
+            color-scheme: light dark;
+            position: fixed;
+            left: 50%;
+            bottom: 60px;
+            z-index: 10001;
+            display: flex;
+            gap: 12px;
+            align-items: center;
+            padding: 8px 12px;
+            border: 1px solid var(--sts-panel-border);
+            border-radius: 6px;
+            color: var(--sts-panel-text);
+            background: var(--sts-panel-bg);
+            font: 14px/1.4 system-ui, sans-serif;
+            transform: translateX(-50%);
+        }
 
-        var ao3NavLinks = document.querySelector("#feedback ul.actions");
-        var ao3ReadButtons = document.querySelector(".read_buttons,.read_buttons_mb");
+        .sts-read {
+            opacity: .55;
 
-        if (ao3ReadButtons) {
+            & a::before { content: "\\2713  "; }
+        }
 
-        } else if (ao3NavLinks) {
-            var ao3ListItem = document.createElement("li");
-            //ao3ListItem.classList.add("list-item");
-            ao3NavLinks.appendChild(ao3ListItem);
+        .sts-next {
+            background: var(--sts-next-row) !important;
+        }
 
-            linkElement = document.createElement("a");
-            baseStyles = ["btn", "btn-sm", "btn-fresh"];
-            linkElement.id = "__rss-add-feed";
-            linkElement.onclick = e => addToFreshRSS();
-            linkElement.classList.add(...baseStyles);
-            ao3ListItem.appendChild(linkElement);
-            //readButtons.insertBefore(linkElement, readButtons.firstElementChild.nextSibling);
+        .sts-dialog {
+            color-scheme: light dark;
+            width: min(28rem, calc(100vw - 32px));
+            padding: 16px;
+            border: 1px solid var(--sts-panel-border);
+            border-radius: 8px;
+            color: var(--sts-panel-text);
+            background: var(--sts-panel-bg);
+            font: 14px/1.4 system-ui, sans-serif;
 
+            & h2 { margin: 0 0 12px; font-size: 18px; }
 
-            var img = document.createElement("img");
-            img.src = LOGO_URL;
-            img.classList.add("__rss-link-image");
-            linkElement.appendChild(img);
+            & label {
+                display: grid;
+                gap: 2px;
+                margin-bottom: 8px;
+            }
 
-            textElement = document.createElement("span");
-            textElement.innerText = "Add Feed";
-            linkElement.appendChild(textElement);
+            & input, & textarea {
+                box-sizing: border-box;
+                width: 100%;
+                padding: 6px;
+                border: 1px solid var(--sts-panel-border);
+                border-radius: 4px;
+                color: var(--sts-panel-text);
+                background: var(--sts-field-bg);
+                font: inherit;
+            }
 
-            getFeedUrl();
+            & textarea { font-family: monospace; font-size: 12px; }
+
+            & .sts-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 6px;
+                margin: 8px 0;
+            }
+
+            & .sts-status { min-height: 1.4em; margin: 4px 0; color: var(--sts-muted); }
+        }
+    `;
+
+    // AdGuard doesn't document how it serializes GM storage, so only strings go in.
+    function load(key, fallback) {
+        const raw = GM_getValue(key, null);
+        if (raw === null) return fallback;
+        try {
+            return JSON.parse(raw);
+        } catch {
+            return fallback;
         }
     }
 
+    function store(key, value) {
+        GM_setValue(key, JSON.stringify(value));
+    }
 
+    function getSettings() {
+        return { ...DEFAULT_SETTINGS, ...load(SETTINGS_KEY, {}) };
+    }
+
+    function hasCredentials() {
+        const s = getSettings();
+        return Boolean(s.freshrssUrl && s.freshrssUser && s.freshrssPass);
+    }
+
+    function storyKey({ source, storyId }) {
+        return `${STORY_PREFIX}${source}::${storyId}`;
+    }
+
+    // Always re-read before writing: another tab may have changed the record.
+    function getStory(ident) {
+        return { read: {}, order: {}, ...load(storyKey(ident), {}), ...ident };
+    }
+
+    function updateStory(ident, mutate) {
+        const story = getStory(ident);
+        mutate(story);
+        story.updatedAt = Date.now();
+        store(storyKey(ident), story);
+        return story;
+    }
+
+    // The newer record wins field by field, but read chapters are unioned so an
+    // import can never mark something unread.
+    function mergeStory(a, b) {
+        if (!a) return b;
+        if (!b) return a;
+        const [older, newer] = (a.updatedAt || 0) <= (b.updatedAt || 0) ? [a, b] : [b, a];
+        return { ...older, ...newer, read: { ...older.read, ...newer.read } };
+    }
+
+    function exportData() {
+        const stories = {};
+        for (const key of GM_listValues()) {
+            if (key.startsWith(STORY_PREFIX)) {
+                stories[key.slice(STORY_PREFIX.length)] = load(key, null);
+            }
+        }
+        const json = JSON.stringify({ version: EXPORT_VERSION, exportedAt: new Date().toISOString(), stories });
+        return { json, count: Object.keys(stories).length };
+    }
+
+    function importData(text) {
+        const data = JSON.parse(text);
+        if (!data || data.version !== EXPORT_VERSION || typeof data.stories !== 'object' || !data.stories) {
+            throw new Error('Not a Subscribe to Story export');
+        }
+        const entries = Object.entries(data.stories);
+        for (const [id, incoming] of entries) {
+            const key = STORY_PREFIX + id;
+            store(key, mergeStory(load(key, null), incoming));
+        }
+        return entries.length;
+    }
+
+    function readPositions(story) {
+        return Object.keys(story.read).map(id => story.order[id]).filter(pos => pos !== undefined);
+    }
+
+    // Unread chapters between the first chapter ever read and this one. Chapters
+    // before the first read are ignored, so rereading an old chapter doesn't warn.
+    // Returns null when this chapter's position isn't known.
+    function unreadBefore(story, chapterId) {
+        const here = story.order[chapterId];
+        const readPos = readPositions(story);
+        if (here === undefined || readPos.length === 0) return null;
+        const first = Math.min(...readPos);
+        return Object.keys(story.order)
+            .filter(id => story.order[id] > first && story.order[id] < here && !story.read[id])
+            .sort((a, b) => story.order[a] - story.order[b]);
+    }
+
+    function continueTarget(story) {
+        const pos = story.position;
+        if (pos && !story.read[pos.chapterId]) return pos.chapterId;
+        const readPos = readPositions(story);
+        if (readPos.length === 0) return null;
+        const last = Math.max(...readPos);
+        const ahead = Object.keys(story.order).filter(id => story.order[id] > last && !story.read[id]);
+        ahead.sort((a, b) => story.order[a] - story.order[b]);
+        return ahead[0] ?? null;
+    }
+
+    function request(opts) {
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                timeout: 20000,
+                ...opts,
+                onload: resolve,
+                onerror: () => reject(new Error(`Network error: ${opts.url}`)),
+                ontimeout: () => reject(new Error(`Timed out: ${opts.url}`)),
+            });
+        });
+    }
+
+    function freshrssApi(path) {
+        return getSettings().freshrssUrl.replace(/\/?$/, '/') + 'api/greader.php/' + path;
+    }
+
+    async function freshrssLogin() {
+        const s = getSettings();
+        const r = await request({
+            method: 'POST',
+            url: freshrssApi('accounts/ClientLogin'),
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            data: new URLSearchParams({ Email: s.freshrssUser, Passwd: s.freshrssPass }).toString(),
+        });
+        const match = r.responseText.match(/^Auth=(.+)$/m);
+        if (r.status !== 200 || !match) {
+            throw new Error(`FreshRSS login failed (${r.status})`);
+        }
+        store(AUTH_KEY, match[1]);
+        return match[1];
+    }
+
+    // The auth token is cached across page loads. A 401 means it went stale,
+    // so log in again once and retry.
+    async function freshrssRequest(method, path, form) {
+        for (const isRetry of [false, true]) {
+            const auth = load(AUTH_KEY, null) || await freshrssLogin();
+            const headers = { Authorization: 'GoogleLogin auth=' + auth };
+            const expired = r => r.status === 401 && !isRetry;
+            let data;
+
+            if (form) {
+                const tok = await request({ url: freshrssApi('reader/api/0/token'), headers });
+                if (expired(tok)) {
+                    GM_deleteValue(AUTH_KEY);
+                    continue;
+                }
+                if (tok.status !== 200) {
+                    throw new Error(`FreshRSS token request failed (${tok.status})`);
+                }
+                form.set('T', tok.responseText.trim());
+                headers['Content-Type'] = 'application/x-www-form-urlencoded';
+                data = form.toString();
+            }
+
+            const r = await request({ method, url: freshrssApi(path), headers, data });
+            if (expired(r)) {
+                GM_deleteValue(AUTH_KEY);
+                continue;
+            }
+            if (r.status !== 200) {
+                throw new Error(`FreshRSS ${path} failed (${r.status})`);
+            }
+            return r.responseText;
+        }
+    }
+
+    function normalizeFeedUrl(url) {
+        return url.trim().replace(/\/+$/, '');
+    }
+
+    async function subscribedFeeds(force = false) {
+        const cached = load(SUBS_KEY, null);
+        if (!force && cached && Date.now() - cached.at < SUBS_TTL) {
+            return cached.urls;
+        }
+        const data = JSON.parse(await freshrssRequest('GET', 'reader/api/0/subscription/list?output=json'));
+        const urls = data.subscriptions.map(sub => normalizeFeedUrl(sub.url));
+        store(SUBS_KEY, { at: Date.now(), urls });
+        return urls;
+    }
+
+    async function subscribe(feedUrl) {
+        const label = 'user/-/label/' + getSettings().freshrssLabel;
+        const form = new URLSearchParams({ ac: 'subscribe', s: 'feed/' + feedUrl, a: label });
+        const response = await freshrssRequest('POST', 'reader/api/0/subscription/edit', form);
+        if (response.trim() !== 'OK') {
+            throw new Error(`FreshRSS refused the subscription: ${response}`);
+        }
+        const cached = load(SUBS_KEY, null);
+        if (cached) {
+            cached.urls.push(normalizeFeedUrl(feedUrl));
+            store(SUBS_KEY, cached);
+        }
+    }
+
+    async function ensureFeedUrl(ident) {
+        const known = getStory(ident).feedUrl;
+        if (known) return known;
+        const url = new URL('api/feed', getSettings().muffinUrl.replace(/\/?$/, '/'));
+        url.searchParams.set('url', location.href);
+        const r = await request({ url: url.href });
+        if (r.status !== 200) {
+            throw new Error(`muffin-rss couldn't resolve this story (${r.status})`);
+        }
+        const feedUrl = r.responseText.trim();
+        updateStory(ident, s => { s.feedUrl = feedUrl; });
+        return feedUrl;
+    }
+
+    function readScriptJson(pattern) {
+        for (const script of document.scripts) {
+            const match = script.textContent.match(pattern);
+            if (match) {
+                try {
+                    return JSON.parse(match[1]);
+                } catch {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    function el(tag, props = {}, ...children) {
+        const node = document.createElement(tag);
+        Object.assign(node, props);
+        node.append(...children);
+        return node;
+    }
+
+    function button(text, onClick, props = {}) {
+        const b = el('button', { type: 'button', className: 'sts-btn', ...props }, text);
+        b.addEventListener('click', onClick);
+        return b;
+    }
+
+    function appendListItem(selector, node) {
+        const list = document.querySelector(selector);
+        if (!list) return false;
+        list.append(el('li', {}, node));
+        return true;
+    }
+
+    function createBar() {
+        const icon = el('span');
+        icon.innerHTML = RSS_ICON;
+        const label = el('span');
+        const feed = el('button', { type: 'button', className: 'sts-btn' }, icon, label);
+        const gear = el('button', { type: 'button', className: 'sts-btn', title: 'Story settings' }, '⚙');
+        gear.setAttribute('aria-label', 'Story settings');
+        const root = el('span', { className: 'sts-bar' }, feed, gear);
+
+        return {
+            root,
+            feed,
+            gear,
+            state: null,
+            set(state, detail = '') {
+                this.state = state;
+                feed.dataset.state = state;
+                label.textContent = STATE_TEXT[state];
+                feed.title = detail;
+            },
+            prepend(node) {
+                root.prepend(node);
+            },
+        };
+    }
+
+    function showToast(text, actionText, onAction) {
+        const toast = el('div', { className: 'sts-toast', role: 'status' }, text);
+        const timer = setTimeout(() => toast.remove(), 6000);
+        if (actionText) {
+            toast.append(button(actionText, () => {
+                clearTimeout(timer);
+                toast.remove();
+                onAction();
+            }));
+        }
+        document.body.append(toast);
+    }
+
+    function openSettings(onSaved) {
+        const s = getSettings();
+        const fields = [
+            ['freshrssUrl', 'FreshRSS URL', 'url'],
+            ['freshrssUser', 'FreshRSS user', 'text'],
+            ['freshrssPass', 'FreshRSS API password', 'password'],
+            ['freshrssLabel', 'FreshRSS category', 'text'],
+            ['muffinUrl', 'muffin-rss URL', 'url'],
+        ];
+        const inputs = {};
+        const dialog = el('dialog', { className: 'sts-dialog' }, el('h2', {}, 'Story settings'));
+
+        for (const [name, text, type] of fields) {
+            inputs[name] = el('input', { name, type, value: s[name], autocomplete: 'off' });
+            dialog.append(el('label', {}, text, inputs[name]));
+        }
+
+        const status = el('p', { className: 'sts-status' });
+        const backup = el('textarea', { rows: 5, placeholder: 'Paste an export here, then press Import' });
+        const report = fn => () => {
+            try {
+                status.textContent = fn();
+            } catch (e) {
+                status.textContent = e.message;
+            }
+        };
+
+        dialog.append(
+            el('div', { className: 'sts-actions' },
+                button('Save', () => {
+                    const next = {};
+                    for (const [name] of fields) next[name] = inputs[name].value.trim();
+                    store(SETTINGS_KEY, next);
+                    GM_deleteValue(AUTH_KEY);
+                    GM_deleteValue(SUBS_KEY);
+                    dialog.close();
+                    onSaved();
+                }),
+                button('Close', () => dialog.close()),
+            ),
+            el('h2', {}, 'Backup'),
+            backup,
+            el('div', { className: 'sts-actions' },
+                button('Export', report(() => {
+                    const { json, count } = exportData();
+                    backup.value = json;
+                    GM_setClipboard(json, 'text');
+                    return `Copied ${count} stories to the clipboard.`;
+                })),
+                button('Import', report(() => `Imported ${importData(backup.value)} stories.`)),
+            ),
+            status,
+        );
+
+        dialog.addEventListener('close', () => dialog.remove());
+        document.body.append(dialog);
+        dialog.showModal();
+    }
+
+    function setupFeed(ident, bar) {
+        const fail = e => {
+            console.error('[Subscribe to Story]', e);
+            bar.set('failed', e.message);
+        };
+
+        const refresh = async () => {
+            if (!hasCredentials()) return bar.set('setup');
+            bar.set('pending');
+            try {
+                const feedUrl = normalizeFeedUrl(await ensureFeedUrl(ident));
+                const subs = await subscribedFeeds();
+                bar.set(subs.includes(feedUrl) ? 'added' : 'idle');
+            } catch (e) {
+                fail(e);
+            }
+        };
+
+        bar.feed.addEventListener('click', async () => {
+            if (bar.state === 'setup') return openSettings(refresh);
+            if (bar.state !== 'idle' && bar.state !== 'failed') return;
+            bar.set('pending');
+            try {
+                await subscribe(await ensureFeedUrl(ident));
+                bar.set('added');
+            } catch (e) {
+                fail(e);
+            }
+        });
+        bar.gear.addEventListener('click', () => openSettings(refresh));
+
+        refresh();
+    }
+
+    // Sites hide anti-piracy text inside chapter content (RR inserts a hidden span
+    // at a random spot on every load), so only count elements that render.
+    function visibleBlocks(content) {
+        return [...content.children].filter(node => node.getClientRects().length > 0);
+    }
+
+    function clamp01(n) {
+        return Math.min(1, Math.max(0, n));
+    }
+
+    // Positions are a paragraph index plus how far into that paragraph the top of
+    // the screen is, so they survive font size and orientation changes. pct is
+    // the fallback when the author has edited the chapter since.
+    function readPosition(content) {
+        const blocks = visibleBlocks(content);
+        const para = blocks.findIndex(b => b.getBoundingClientRect().bottom > 0);
+        if (para < 0) return null;
+        const r = blocks[para].getBoundingClientRect();
+        const c = content.getBoundingClientRect();
+        return {
+            para,
+            offset: clamp01(-r.top / r.height),
+            pct: clamp01(-c.top / c.height),
+        };
+    }
+
+    function positionY(pos, content) {
+        const target = visibleBlocks(content)[pos.para];
+        if (target) {
+            return target.getBoundingClientRect().top + scrollY + pos.offset * target.offsetHeight;
+        }
+        return content.getBoundingClientRect().top + scrollY + pos.pct * content.offsetHeight;
+    }
+
+    function setupChapter(adapter, ident, chapter, bar) {
+        const { id, content, prevId } = chapter;
+        let quietUntil = 0;
+        let userScrolled = false;
+        let settleTimer = null;
+
+        const scrollQuietly = y => {
+            quietUntil = Date.now() + 500;
+            scrollTo(0, y);
+        };
+
+        const readButton = el('button', { type: 'button', className: 'sts-btn' });
+        const paintRead = () => {
+            const isRead = Boolean(getStory(ident).read[id]);
+            readButton.dataset.state = isRead ? 'read' : 'unread';
+            readButton.textContent = isRead ? '✓ Read' : 'Mark read';
+        };
+        readButton.addEventListener('click', () => {
+            updateStory(ident, s => {
+                if (s.read[id]) delete s.read[id];
+                else s.read[id] = Date.now();
+            });
+            paintRead();
+        });
+        bar.prepend(readButton);
+        paintRead();
+
+        const story = getStory(ident);
+
+        if (prevId && !story.read[id] && !story.read[prevId] && Object.keys(story.read).length > 0) {
+            const gap = unreadBefore(story, id) ?? [prevId];
+            if (gap.length > 0) showSkipWarning(adapter, ident, content, gap);
+        }
+
+        const saved = story.position;
+        const finishedBefore = story.read[id] && saved?.pct > 0.9;
+        if (saved?.chapterId === id && !location.hash && saved.pct > 0.02 && !finishedBefore) {
+            const startY = scrollY;
+            const restore = () => scrollQuietly(positionY(saved, content));
+            restore();
+            // Images and ads above the text shift the layout after load.
+            if (document.readyState !== 'complete') {
+                addEventListener('load', () => { if (!userScrolled) restore(); }, { once: true });
+            }
+            showToast(`Resumed at ${Math.round(saved.pct * 100)}%`, 'Undo', () => scrollQuietly(startY));
+        }
+
+        const onSettled = () => {
+            const pos = readPosition(content);
+            const reachedEnd = content.getBoundingClientRect().bottom <= innerHeight;
+            updateStory(ident, s => {
+                if (pos) s.position = { chapterId: id, ...pos, at: Date.now() };
+                if (reachedEnd && !s.read[id]) s.read[id] = Date.now();
+            });
+            if (reachedEnd) paintRead();
+        };
+
+        // Only real scrolling counts, so a short chapter isn't marked read just by
+        // opening it, and restoring a position doesn't mark anything.
+        addEventListener('scroll', () => {
+            if (Date.now() < quietUntil) return;
+            userScrolled = true;
+            clearTimeout(settleTimer);
+            settleTimer = setTimeout(onSettled, 400);
+        }, { passive: true });
+    }
+
+    function showSkipWarning(adapter, ident, content, gap) {
+        const banner = el('div', { className: 'sts-banner', role: 'alert' });
+        const text = gap.length === 1
+            ? "You haven't read the previous chapter."
+            : `You haven't read ${gap.length} earlier chapters.`;
+        const goto = el('a', {
+            className: 'sts-btn',
+            href: adapter.chapterUrl(ident.storyId, gap[0]),
+        }, gap.length === 1 ? 'Go to it' : 'Go to first unread');
+
+        banner.append(
+            el('p', {}, text),
+            goto,
+            button('Mark read', () => {
+                const now = Date.now();
+                updateStory(ident, s => { for (const cid of gap) s.read[cid] = now; });
+                banner.remove();
+            }),
+            button('Dismiss', () => banner.remove()),
+        );
+        content.before(banner);
+    }
+
+    function setupIndex(adapter, ident, index, bar) {
+        const fresh = index.order();
+        updateStory(ident, s => {
+            s.order = index.complete ? fresh : { ...s.order, ...fresh };
+        });
+
+        const cont = el('a', { className: 'sts-btn', hidden: true }, 'Continue');
+        bar.prepend(cont);
+
+        const paint = () => {
+            const story = getStory(ident);
+            const next = continueTarget(story);
+            cont.hidden = !next;
+            if (next) cont.href = adapter.chapterUrl(ident.storyId, next);
+            for (const row of index.rows()) {
+                row.el.classList.toggle('sts-read', Boolean(story.read[row.id]));
+                row.el.classList.toggle('sts-next', row.id === next);
+            }
+        };
+
+        paint();
+
+        // RR's table pages client-side and SH's TOC loads by AJAX. Painting only
+        // toggles classes, which the childList observer ignores, so this can't loop.
+        let pending = false;
+        new MutationObserver(() => {
+            if (pending) return;
+            pending = true;
+            requestAnimationFrame(() => {
+                pending = false;
+                updateStory(ident, s => { s.order = { ...s.order, ...index.order() }; });
+                paint();
+            });
+        }).observe(index.container, { childList: true, subtree: true });
+    }
+
+    function main() {
+        const adapter = ADAPTERS.find(a => a.host.test(location.hostname));
+        const match = adapter && location.pathname.match(adapter.storyPath);
+        if (!match) return;
+
+        GM_addStyle(CSS);
+        const ident = { source: adapter.source, storyId: match[1] };
+        const bar = createBar();
+
+        if (!adapter.mount(bar.root)) {
+            bar.root.classList.add('sts-floating');
+            document.body.append(bar.root);
+        }
+
+        setupFeed(ident, bar);
+
+        const chapter = adapter.chapter?.();
+        if (chapter) {
+            setupChapter(adapter, ident, chapter, bar);
+            return;
+        }
+        const index = adapter.index?.();
+        if (index) setupIndex(adapter, ident, index, bar);
+    }
+
+    main();
 })();
